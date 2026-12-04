@@ -1,7 +1,9 @@
 import 'dart:convert';
-
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+const String apiBaseUrl = 'https://brazil-ia.onrender.com';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -44,11 +46,31 @@ class _ChatPageState extends State<ChatPage> {
   final _scrollController = ScrollController();
   final List<Map<String, String>> _messages = [];
   bool _loadingHistory = true;
+  bool _sending = false;
+  String _status = 'Conectando ao servidor...';
 
   @override
   void initState() {
     super.initState();
     _loadHistory();
+    _checkServer();
+  }
+
+  Future<void> _checkServer() async {
+    try {
+      final response = await http
+          .get(Uri.parse('$apiBaseUrl/health'))
+          .timeout(const Duration(seconds: 25));
+      if (!mounted) return;
+      setState(() {
+        _status = response.statusCode == 200
+            ? 'Servidor conectado'
+            : 'Servidor indisponível';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _status = 'Não foi possível conectar ao servidor');
+    }
   }
 
   Future<void> _loadHistory() async {
@@ -71,10 +93,7 @@ class _ChatPageState extends State<ChatPage> {
       if (_messages.isEmpty) {
         _messages.add({
           'role': 'assistant',
-          'text': 'Olá! Eu sou a Brazil IA 🇧🇷.\\n\\n'
-              'Esta versão já consegue guardar seu histórico neste aparelho. '
-              'O modelo de inteligência artificial ainda precisa ser integrado; '
-              'por enquanto, não consigo responder perguntas com conhecimento próprio.',
+          'text': 'Olá! Eu sou a Brazil IA 🇧🇷. Como posso ajudar você?',
         });
       }
     });
@@ -100,31 +119,77 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _sendMessage() async {
     final text = _inputController.text.trim();
-    if (text.isEmpty || _loadingHistory) return;
-    _inputController.clear();
+    if (text.isEmpty || _loadingHistory || _sending) return;
 
+    _inputController.clear();
     setState(() {
+      _sending = true;
       _messages.add({'role': 'user', 'text': text});
-      _messages.add({
-        'role': 'assistant',
-        'text': 'Sua mensagem foi salva neste aparelho. A Brazil IA ainda '
-            'não tem um modelo conectado, então esta versão não consegue '
-            'gerar uma resposta inteligente. A integração do modelo será '
-            'uma próxima etapa do desenvolvimento.',
-      });
+      _messages.add({'role': 'assistant', 'text': 'Pensando...'});
     });
-    await _saveHistory();
     _scrollToBottom();
+
+    try {
+      final conversation = _messages
+          .where((message) => message['text'] != 'Pensando...')
+          .toList();
+
+      final response = await http
+          .post(
+            Uri.parse('$apiBaseUrl/chat'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'messages': conversation}),
+          )
+          .timeout(const Duration(seconds: 90));
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode != 200) {
+        throw Exception(
+          data['error']?.toString() ??
+              'Erro HTTP ${response.statusCode}',
+        );
+      }
+
+      final reply = data['reply']?.toString().trim();
+      if (reply == null || reply.isEmpty) {
+        throw Exception('A IA não retornou uma resposta.');
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _messages.removeWhere(
+          (message) => message['text'] == 'Pensando...',
+        );
+        _messages.add({'role': 'assistant', 'text': reply});
+        _sending = false;
+      });
+      await _saveHistory();
+      _scrollToBottom();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _messages.removeWhere(
+          (message) => message['text'] == 'Pensando...',
+        );
+        _messages.add({
+          'role': 'assistant',
+          'text': 'Não consegui obter resposta: $error',
+        });
+        _sending = false;
+      });
+      await _saveHistory();
+      _scrollToBottom();
+    }
   }
 
   Future<void> _newConversation() async {
+    if (_sending) return;
     setState(() {
       _messages
         ..clear()
         ..add({
           'role': 'assistant',
-          'text': 'Nova conversa iniciada. O modelo de IA ainda precisa '
-              'ser integrado.',
+          'text': 'Nova conversa iniciada. Como posso ajudar?',
         });
     });
     await _saveHistory();
@@ -147,13 +212,18 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             Icon(Icons.auto_awesome, color: Color(0xFF16A085)),
             SizedBox(width: 10),
-            Text('Brazil IA', style: TextStyle(fontWeight: FontWeight.bold)),
+            Text(
+              'Brazil IA',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ],
         ),
         actions: [
           IconButton(
             tooltip: 'Nova conversa',
-            onPressed: _loadingHistory ? null : _newConversation,
+            onPressed: (_loadingHistory || _sending)
+                ? null
+                : _newConversation,
             icon: const Icon(Icons.add_comment_outlined),
           ),
         ],
@@ -162,16 +232,26 @@ class _ChatPageState extends State<ChatPage> {
         children: [
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 9,
+            ),
             color: const Color(0xFF17232B),
-            child: const Row(
+            child: Row(
               children: [
-                Icon(Icons.info_outline, size: 17, color: Color(0xFF8BD5C5)),
-                SizedBox(width: 8),
+                const Icon(
+                  Icons.cloud_done_outlined,
+                  size: 17,
+                  color: Color(0xFF8BD5C5),
+                ),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Modo de desenvolvimento • IA ainda não conectada',
-                    style: TextStyle(fontSize: 12, color: Color(0xFFB8C7C4)),
+                    _status,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFFB8C7C4),
+                    ),
                   ),
                 ),
               ],
@@ -195,7 +275,8 @@ class _ChatPageState extends State<ChatPage> {
                           margin: const EdgeInsets.only(bottom: 12),
                           padding: const EdgeInsets.all(14),
                           constraints: BoxConstraints(
-                            maxWidth: MediaQuery.of(context).size.width * 0.82,
+                            maxWidth:
+                                MediaQuery.of(context).size.width * 0.82,
                           ),
                           decoration: BoxDecoration(
                             color: isUser
@@ -205,7 +286,10 @@ class _ChatPageState extends State<ChatPage> {
                           ),
                           child: Text(
                             message['text'] ?? '',
-                            style: const TextStyle(fontSize: 15, height: 1.4),
+                            style: const TextStyle(
+                              fontSize: 15,
+                              height: 1.4,
+                            ),
                           ),
                         ),
                       );
@@ -222,7 +306,7 @@ class _ChatPageState extends State<ChatPage> {
                   Expanded(
                     child: TextField(
                       controller: _inputController,
-                      enabled: !_loadingHistory,
+                      enabled: !_loadingHistory && !_sending,
                       minLines: 1,
                       maxLines: 5,
                       textCapitalization: TextCapitalization.sentences,
@@ -245,8 +329,18 @@ class _ChatPageState extends State<ChatPage> {
                   const SizedBox(width: 8),
                   IconButton.filled(
                     tooltip: 'Enviar mensagem',
-                    onPressed: _loadingHistory ? null : _sendMessage,
-                    icon: const Icon(Icons.send),
+                    onPressed: (_loadingHistory || _sending)
+                        ? null
+                        : _sendMessage,
+                    icon: _sending
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                            ),
+                          )
+                        : const Icon(Icons.send),
                     style: IconButton.styleFrom(
                       backgroundColor: const Color(0xFF16A085),
                     ),
