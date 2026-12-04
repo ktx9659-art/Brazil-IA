@@ -1,3 +1,4 @@
+
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -23,6 +24,7 @@ app.get("/health", (req, res) => {
 app.post("/chat", async (req, res) => {
   try {
     if (!apiKey) {
+      console.error("[Brazil IA] GEMINI_API_KEY não está configurada no Render.");
       return res.status(503).json({
         error: "Servidor ainda não configurado."
       });
@@ -72,11 +74,31 @@ app.post("/chat", async (req, res) => {
       }
     );
 
-    const data = await response.json();
+    let data;
+
+    try {
+      data = await response.json();
+    } catch {
+      console.error(
+        "[Brazil IA] Gemini retornou uma resposta que não é JSON. HTTP:",
+        response.status
+      );
+
+      return res.status(502).json({
+        error: "O serviço de IA retornou uma resposta inválida."
+      });
+    }
 
     if (!response.ok) {
+      console.error("[Brazil IA] Erro do Gemini:", JSON.stringify({
+        httpStatus: response.status,
+        status: data?.error?.status || null,
+        message: data?.error?.message || "Sem mensagem de erro"
+      }));
+
       return res.status(502).json({
-        error: "O serviço de IA não conseguiu responder."
+        error: "O serviço de IA não conseguiu responder.",
+        code: data?.error?.status || `HTTP_${response.status}`
       });
     }
 
@@ -86,14 +108,25 @@ app.post("/chat", async (req, res) => {
       .trim();
 
     if (!reply) {
+      console.error("[Brazil IA] Gemini respondeu sem texto:", JSON.stringify({
+        finishReason: data?.candidates?.[0]?.finishReason || null,
+        promptFeedback: data?.promptFeedback || null
+      }));
+
       return res.status(502).json({
         error: "A IA não retornou uma resposta."
       });
     }
 
     res.json({ reply });
+
   } catch (error) {
-    res.status(400).json({
+    console.error(
+      "[Brazil IA] Erro interno:",
+      error?.message || "Erro desconhecido"
+    );
+
+    res.status(500).json({
       error: "Não foi possível processar a mensagem."
     });
   }
