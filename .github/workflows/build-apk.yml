@@ -31,13 +31,24 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
+
           manifest = Path("android/app/src/main/AndroidManifest.xml")
-          content = manifest.read_text()
+          content = manifest.read_text(encoding="utf-8")
           permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+
           if "android.permission.INTERNET" not in content:
-              content = content.replace("<manifest", "<manifest\n    " + permission, 1)
-              manifest.write_text(content)
-          print(manifest.read_text())
+              content, count = re.subn(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n    ' + permission,
+                  content,
+                  count=1
+              )
+              if count != 1:
+                  raise SystemExit("Nao foi possivel localizar a abertura de <manifest>.")
+              manifest.write_text(content, encoding="utf-8")
+
+          print(manifest.read_text(encoding="utf-8"))
           PY
 
       - name: Instalar dependencias
